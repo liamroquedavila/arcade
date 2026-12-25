@@ -4283,14 +4283,16 @@ const Net = (() => {
   function got(s,m){ if (!alive(s)) return; s.rx = Date.now(); if (!m || m.k==='h') return; try { s.on.msg(m) } catch(e){ console.warn('mensaje no válido',e) } }
   function go(s,via){ // conectados
     s.via = via; s.ready = true; for (const t of ['to','rt','wt','bt']) clearTimeout(s[t]); clearInterval(s.hb); s.rx = s.tk = Date.now(); let i = 0;
-    s.hb = setInterval(() => { const n = Date.now(); if (n-s.tk > 5000) s.rx = n; s.tk = n; if (s.via==='p2p') raw(s.rel,{k:'h'}); else if (i++%2===0) s.r.beat(); if (n-s.rx > 20000) end(s,'lost') },1000); s.on.state('ready') }
+    s.hb = setInterval(() => { const n = Date.now(); if (n-s.tk > 5000) s.rx = n; s.tk = n; if (s.via==='p2p') raw(s.rel,{k:'h'}); else if (s.r && i++%2===0){ s.r.beat(); if (s.r.on && s.r.q.length && i%6===1) s.r.q.forEach(x => s.r.ws.send(x[1])) } if (n-s.rx > (s.via==='p2p' ? 12000 : 60000)) s.via==='p2p' ? fall(s) : end(s,'lost') },1000); s.on.state('ready') }
 
   /* --- directa --- */
-  function ready(s){ if (!alive(s) || s.ready || !s.rel || !s.fast || !s.rel.open || !s.fast.open) return; try { s.peer.disconnect() } catch(e){} s.want = false; go(s,'p2p'); setTimeout(() => { if (s.via==='p2p') drop(s) },6000) }
+  function ready(s){ if (!alive(s) || s.ready || !s.rel || !s.fast || !s.rel.open || !s.fast.open) return; try { s.peer.disconnect() } catch(e){} s.want = false; go(s,'p2p') }
+  function fall(s){ // la directa se ha cortado: seguir por el servidor
+    if (!alive(s) || s.via!=='p2p') return; if (!RELAY) return end(s,'lost'); clearInterval(s.hb); s.via = ''; s.ready = false; s.pf = true; noPeer(s); s.on.state('again'); s.to = setTimeout(() => end(s,'lost'),60000); relay(s); want(s) }
   function wire(s,c){
     const k = c.label==='f' ? 'fast' : 'rel'; s[k] = c; c.on('open',() => ready(s)); if (c.open) ready(s);
     c.on('data',m => { if (s.via!=='bd' && s[k]===c) got(s,m) });
-    c.on('close',() => { if (alive(s) && s.ready && s[k]===c) setTimeout(() => { if (alive(s) && s.via==='p2p') end(s,'lost') },1500) });
+    c.on('close',() => { if (alive(s) && s.ready && s[k]===c) setTimeout(() => { if (s.via==='p2p' && s[k]===c) fall(s) },1500) });
     c.on('error',nop) }
   function dial(s){ if (!alive(s) || s.ready || !s.peer) return; for (const c of [s.rel,s.fast]) try { c && c.close() } catch(e){} const o = {serialization:'json'}; wire(s,s.peer.connect(s.dst,{...o,label:'r',reliable:true})); wire(s,s.peer.connect(s.dst,{...o,label:'f',reliable:false})) }
   const noP2P = s => { if (!alive(s) || s.ready) return; s.pf = true; clearTimeout(s.rt); relay(s); want(s); if (!RELAY) end(s,'nored') };
@@ -4302,33 +4304,37 @@ const Net = (() => {
     p.on('disconnected',() => { if (!mine() || p.destroyed) return; s.miss = (s.miss||0)+1; if (s.miss > 5) return noP2P(s); clearTimeout(s.rt); s.rt = setTimeout(() => { if (mine()) try { p.reconnect() } catch(e){} },800*s.miss) });
     p.on('error',e => { if (!mine()) return;
       if (e.type==='unavailable-id' && !s.up){ s.code = rand(5); noPeer(s); return boot(s) }
-      if (e.type==='peer-unavailable'){ s.no = true; want(s); if (!s.h) s.on.state('looking'); clearTimeout(s.rt); s.rt = setTimeout(() => dial(s),1500); return }
+      if (e.type==='peer-unavailable'){ s.no = true; want(s); look(s); clearTimeout(s.rt); s.rt = setTimeout(() => dial(s),1500); return }
       if (e.type==='browser-incompatible' || (!s.up && e.type!=='webrtc')) noP2P(s) }) }
 
   /* --- por el servidor de salas (servidor/server.js, en Render): "r"+json seguro, "f"+json rápido, "!" avisos --- */
   function relay(s){
-    if (s.r || !RELAY || !alive(s)) return; const key = rand(12), r = s.r = {ws:null, on:false, q:[]}; let n = 0, off = false, t = 0;
+    if (s.r || !RELAY || !alive(s)) return; const key = rand(12), r = s.r = {ws:null, on:false, q:[], n:0, last:0, g:''}; let n = 0, off = false, t = 0;
     const dial = () => { if (off || !alive(s)) return; let w; try { w = r.ws = new WebSocket(`${RELAY}/?sala=${s.code}&rol=${s.host?'h':'g'}&k=${key}`) } catch(e){ return again() }
-      w.onopen = () => { if (r.ws!==w) return; r.on = true; n = 0; s.rok = true; if (s.host && !s.up && !s.shown && !s.ready){ s.shown = true; s.on.state('waiting') } if (s.want && !s.ready) w.send('!go'); if (s.via==='bd') r.q.splice(0).forEach(m => w.send(m)) };
+      w.onopen = () => { if (r.ws!==w) return; r.on = true; n = 0; s.rok = true; if (s.host && !s.up && !s.shown && !s.ready){ s.shown = true; s.on.state('waiting') } if (s.want && !s.ready) w.send('!go') };
       w.onmessage = e => { const m = String(e.data); if (r.ws!==w || !alive(s)) return;
-        if (m[0]!=='!'){ if (s.via==='bd') try { got(s,JSON.parse(m.slice(1))) } catch(_){} return }
-        if (m==='!go'){ if (s.via!=='bd'){ s.via = 'bd'; noPeer(s); go(s,'bd') } } else if (m==='!no') s.nr = true; else if (m==='!si'){ s.nr = false; s.h = true; if (s.want && !s.ready) w.send('!go') } };
+        if (m[0]!=='!'){ if (s.via!=='bd') return; let d; try { d = JSON.parse(m.slice(1)) } catch(_){ return } s.rx = Date.now(); if (m[0]==='f') return d.k==='ack' ? r.q = r.q.filter(x => x[0] > d.i) : got(s,d); if (d.i===r.last+1){ r.last++; got(s,d.m) } return alive(s) && r.fast({k:'ack',i:r.last}) }
+        if (m==='!q') w.send('!ok'); else if (m==='!no'){ s.nr = true; look(s) } else if (m==='!si'){ s.nr = false; s.h = true; if (s.want && !s.ready) w.send('!go') }
+        else if (m.startsWith('!go ')){ const g = m.slice(4); if (s.via==='bd' && r.g===g) return r.q.forEach(x => w.send(x[1])); r.g = g; r.q = []; r.n = r.last = 0; noPeer(s); go(s,'bd') } };
       w.onclose = e => { if (r.ws!==w) return; r.on = false; if (e.code===4003){ off = true; if (alive(s) && !s.ready && s.pf) end(s,'noroom') } else again() } };
     const again = () => { if (!off && alive(s)){ clearTimeout(t); t = setTimeout(dial,Math.min(500*++n,3000)) } };
     r.go = () => { if (r.on) r.ws.send('!go') }; r.off = () => { off = true; clearTimeout(t); try { r.ws.close(1000) } catch(e){} };
-    r.send = m => { const x = 'r'+JSON.stringify(m); if (r.on) r.ws.send(x); else if (r.q.length < 60) r.q.push(x) };
-    r.fast = m => { if (r.on && r.ws.bufferedAmount < 8000) r.ws.send('f'+JSON.stringify(m)) }; r.beat = () => r.fast({k:'h'}); dial() }
+    r.send = m => { const i = ++r.n, x = 'r'+JSON.stringify({i,m}); r.q.push([i,x]); if (r.on) r.ws.send(x) };
+    r.fast = m => { if (r.on && r.ws.bufferedAmount < 8000) r.ws.send('f'+JSON.stringify(m)) }; r.beat = () => r.fast({k:'h'});
+    r.redo = () => { if (off) return; clearTimeout(t); const w = r.ws; r.ws = null; r.on = false; n = 0; try { w && w.close(4001) } catch(e){} dial() }; dial() }
+  const look = s => { if (alive(s) && !s.ready && !s.host && !s.looking){ s.looking = true; s.on.state('looking') } };
   const want = s => { if (s.host || !alive(s) || s.ready || s.want) return; s.want = true; if (s.r) s.r.go() };
   const drop = s => { const r = s.r; s.r = null; if (r) r.off() };
   const wake = () => { if (RELAY) fetch(RELAY.replace(/^ws/,'http'),{mode:'no-cors',cache:'no-store'}).catch(nop) };
 
   function start(host, code, on){ quit(); const s = S = {host, on, code:host ? rand(5) : code}; s.dst = host ? null : PRE+code;
-    if (!host){ const out = () => end(s, s.nr || (s.no && !s.h) ? 'noroom' : s.rok ? 'fail' : s.up ? 'fail' : 'nored'); s.to = setTimeout(() => { if (s.rok || !RELAY) return out(); s.on.state('waking'); s.to = setTimeout(out,60000) },30000); s.wt = setTimeout(() => { relay(s); want(s) },5000) } else s.wt = setTimeout(() => { if (alive(s) && !s.up) noP2P(s) },8000); boot(s) }
+    if (!host){ s.to = setTimeout(() => end(s, s.rok ? (s.nr || !s.h ? 'noroom' : 'fail') : s.up ? 'fail' : 'nored'),240000); s.wt = setTimeout(() => { relay(s); want(s); s.wt = setTimeout(() => { if (alive(s) && !s.ready) s.rok ? look(s) : s.on.state('waking') },6000) },4000) } else s.wt = setTimeout(() => { if (alive(s) && !s.up) noP2P(s) },8000); boot(s) }
   const say = (s,m) => s.via==='bd' ? s.r && s.r.send(m) : raw(s.rel,m);
   function quit(){ const s = S; if (!s) return; if (s.ready){ say(s,{k:'bye'}); S = null; clearInterval(s.hb); setTimeout(() => end(s),300) } else end(s) }
-  return { wake, host:on => start(true,null,on), join:(c,on) => start(false,c,on), quit, send:m => S && say(S,m), fast:m => { const s = S; if (!s) return; if (s.via==='bd') return s.r && s.r.fast(m); const c = s.fast; if (c && !(c.dataChannel && c.dataChannel.bufferedAmount > 20000)) raw(c,m) }, get code(){ return S ? S.code : '' }, get via(){ return S ? S.via : '' }, clean:c => String(c||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,5) };
+  return { wake, host:on => start(true,null,on), join:(c,on) => start(false,c,on), quit, send:m => S && say(S,m), fast:m => { const s = S; if (!s) return; if (s.via==='bd') return s.r && s.r.fast(m); const c = s.fast; if (c && !(c.dataChannel && c.dataChannel.bufferedAmount > 20000)) raw(c,m) }, get code(){ return S ? S.code : '' }, retry(){ const s = S; if (!s) return; const r = s.r; if (r && s.via!=='p2p') r.redo(); if (s.host && !s.ready && s.peer && s.peer.disconnected) try { s.peer.reconnect() } catch(e){} }, get via(){ return S ? S.via : '' }, clean:c => String(c||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,5) };
 })();
-addEventListener('pagehide', () => Net.quit());
+addEventListener('pagehide', e => { if (!e.persisted) Net.quit() });
+let hidAt = 0; document.addEventListener('visibilitychange', () => { if (document.hidden) hidAt = Date.now(); else if (hidAt && Date.now()-hidAt > 2500) Net.retry() });
 
 /* Clasificación mundial (Firebase Realtime Database por REST, sesión anónima) */
 const Rank = (() => {
@@ -4549,7 +4555,7 @@ function friendPanel(err, code=''){
   Net.wake();
   quitNet(); if (!run || !run.demo) demoRun(); show(head('Con un amigo', NETG[def.id])+`<div class="bd">${err?`<p class="bad" role="alert">${esc(err)}</p>`:''}${nickField()}<button class="btn" data-main data-a="nhost">Crear sala</button><p class="or">o entra en la suya</p>
     <div class="in2"><input class="fld c" id="fc" maxlength="7" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Código de la sala" placeholder="Código" value="${esc(code)}"><button class="btn" data-a="njoin">Entrar</button></div>
-    <p class="note">Los dos aparatos se conectan entre sí, así que juega con gente que conozcas: pueden ver tu dirección IP.</p><button class="btn alt" data-a="menu">Volver</button></div>`, 'net');
+    <p class="note">Los dos aparatos se conectan entre sí, así que juega con gente que conozcas: pueden ver tu dirección IP. <span>Versión 7</span></p><button class="btn alt" data-a="menu">Volver</button></div>`, 'net');
 }
 function invited(code){ Net.wake(); show(head("Te han invitado", "A una partida contra un amigo.")+`<div class="bd">${nickField()}<input type="hidden" id="fc" value="${esc(code)}"><button class="btn" data-main data-a="njoin">Entrar en la sala</button><p class="note">Los dos aparatos se conectan entre sí: entra solo si conoces a quien te invita, porque puede ver tu dirección IP.</p><button class="btn alt" data-a="menu">Ahora no</button></div>`, 'net') }
 function demoRun(){ real = false; paused = false; run = A.run(def.id, {demo:true, level:lvOf(def.id), advance:true}); layout() }
@@ -4560,9 +4566,10 @@ function connect(host, code){
   const wait = (h,p,x='') => show(head(h,p)+`<div class="bd">${x}<button class="btn alt" data-a="friend">Cancelar</button></div>`, 'net');
   const on = {
     state(s){ if (net!==N) return;
-      if (s==='waiting') show(head('Sala creada','Pásale este código o el enlace a tu amigo y no cierres esta página.')+`<div class="bd"><div class="big-c">${esc(Net.code)}</div><button class="btn" data-main data-a="nshare">Compartir enlace</button><p class="note" role="status">Esperando a que entre…</p><button class="btn alt" data-a="friend">Cancelar</button></div>`, 'net');
-      else if (s==='looking') wait('Buscando la sala','Si tu amigo ha cambiado de aplicación, dile que vuelva a la página.');
+      if (s==='waiting') show(head('Sala creada','Pásale el enlace o el código a tu amigo y vuelve aquí: os unís cuando tengáis los dos la página abierta.')+`<div class="bd"><div class="big-c">${esc(Net.code)}</div><button class="btn" data-main data-a="nshare">Compartir enlace</button><p class="note" role="status">Esperando a que entre…</p><button class="btn alt" data-a="friend">Cancelar</button></div>`, 'net');
+      else if (s==='looking') wait('Esperando a tu amigo',`Dile que vuelva a la página de la sala ${code}. En cuanto la abra, os unís. No cierres esta.`);
       else if (s==='waking') wait('Despertando el servidor','Vuestras redes necesitan un intermediario. Tarda un minuto como mucho.');
+      else if (s==='again'){ N1(); clearT(); real = false; wait('Reconectando','Se ha cortado un momento. Seguimos por otro camino…') }
       else if (s==='connecting') wait('Conectando','Un momento…');
       else if (s==='ready') Net.send({k:'hi',nick:me,game:N.game});
       else { const w = WHY[s]; friendPanel(w, s==='noroom' ? code : '') } },
