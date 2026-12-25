@@ -4289,7 +4289,7 @@ addEventListener('pagehide', () => Net.quit());
 
 /* Clasificación mundial (Firebase Realtime Database por REST, sesión anónima) */
 const Rank = (() => {
-  const CONF = {db:'', key:''}; // se rellena al crear la base de datos
+  const CONF = {db:'https://arcade-bolsillo-default-rtdb.europe-west1.firebasedatabase.app', key:'AIzaSyAMmvq7cOThJxjDcLTM0_oHTeSMqV70aGc'}; // clave pública: protegen las reglas de la base de datos
   const st = Arcade.store, J = {'Content-Type':'application/json'}; let tok = null, exp = 0, wait = null;
   const ask = async (u,o) => { const c = new AbortController(), t = setTimeout(() => c.abort(), 9000); try { const r = await fetch(u,{...o,signal:c.signal}); if (!r.ok) throw new Error(r.status); return await r.json() } finally { clearTimeout(t) } };
   async function login(){
